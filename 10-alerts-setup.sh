@@ -1,10 +1,11 @@
 # install fail2ban
 apt update && apt install -y fail2ban
 
+# PASTE YOUR TELEGRAM BOT TOKEN AND CHAT ID BELOW, before running.
 # create a telegram.env file with your bot token and chat ID
 cat <<'EOF' > /etc/fail2ban/telegram.env
-TG_BOT_TOKEN="COLE_SEU_TOKEN_AQUI"
-TG_CHAT_ID="COLE_SEU_CHAT_ID_AQUI"
+TG_BOT_TOKEN="PASTE_TOKEN_HERE"
+TG_CHAT_ID="PASTE_CHAT_ID_HERE"
 EOF
 chmod 600 /etc/fail2ban/telegram.env
 
