@@ -1,0 +1,10 @@
+# 1. datacenter -> permissions -> 2FA -> add TOTP -> Use Google Authenticator or 
+# any other 2FA app to scan the QR code and generate a 6-digit code.
+
+# 2. datacenter -> permissions -> 2FA -> add recovery keys -> Save the recovery keys in a safe place. 
+# These keys can be used to regain access to your account if you lose access to your 2FA device.
+
+# 3. add daily user with PVEVMAdmin role + 2FA, or/and add less privileged user for specif usage.
+# datacenter -> permissions -> users -> add -> select PVE and add.
+# datacenter -> permissions -> add -> User Permission: Add role and path as needed.
+# 2fa.

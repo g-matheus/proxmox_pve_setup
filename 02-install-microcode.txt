@@ -1,0 +1,4 @@
+# If not already installed, install microcode based on CPU vendor. 
+# Check the CPU vendor and install the appropriate microcode package.
+    apt install -y amd64-microcode
+    apt install -y intel-microcode

@@ -1,0 +1,14 @@
+# to organize better the services that should not be exposed to the network.
+# the following steps/scripts depends on this interface and ip.
+
+# open interfaces file
+nano /etc/network/interfaces
+
+# add this to interfaces:
+auto dummy0
+iface dummy0 inet static
+    address 10.99.99.1/32
+    pre-up ip link add dummy0 type dummy || true
+
+# then, execute:
+ifreload -a

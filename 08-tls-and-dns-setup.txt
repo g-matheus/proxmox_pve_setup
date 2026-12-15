@@ -1,0 +1,43 @@
+# Step-by-Step: Proxmox DNS + ACME DNS-01 Certificate
+# the following steps will allow u to remove insecure connection warnings, and 
+# mitigates man in the middle attacks. U will need to point a domain to the 
+# dummy0`s local ip address - not exposing to the web.
+
+# Tip: configure the same domain as defined in Hostname (FQDN) - at the proxmox 
+# installation moment. Ex: pve01.domain.com
+
+# The dns will point to the dummy0`s local address (10.99.99.1), and u will be able to access via
+# https://pve01.domain.com:8006/ with valid TLS
+
+# 1. Create an A Record pointing to the local IP (DNS Provider Panel)
+# - In your domain's DNS zone, create an A record for the host (e.g., pve01 -> 
+#   pve01.domain.com) pointing to Proxmox's local IP.
+# - Cloudflare: Disable proxy to keep it in DNS-only mode (grey cloud).
+# - Check: A record is saved with the correct local IP and proxy disabled.
+
+# 2. Generate a Restricted API Token (DNS Provider Panel)
+# - Create a least-privilege API token to edit and read DNS records for this domain only.
+# - Cloudflare: Go to My Profile > API Tokens > Create Token > Edit zone DNS. Scope 
+#   Zone Resources to your domain, add Zone > Zone > Read permission (or copy the Zone ID), and save the token.
+# - Check: Token is listed as active and scoped strictly to your domain's zone.
+
+# 3. Register ACME Account (Proxmox Web UI)
+# - Go to Datacenter > ACME > Accounts > Add.
+# - Enter Name (e.g., default), Email, select Let's Encrypt V2 as ACME Directory, check Accept TOS, and click Register.
+# - Check: The default account appears under Accounts with no task errors.
+
+# 4. Add DNS Challenge Plugin (Proxmox Web UI)
+# - Go to Datacenter > ACME > Challenge Plugins > Add.
+# - Set Plugin ID (e.g., dns-cloudflare), Validation Delay (30s), and DNS API (e.g., Cloudflare Managed DNS).
+# - In API Data, enter CF_Token=YOUR_TOKEN (add CF_Zone_ID=YOUR_ZONE_ID on the next line if 
+#   Zone Read permission was not granted). Click Add.
+# - Check: Plugin appears in the Challenge Plugins table with the selected API.
+
+# 5. Link Domain and Order Certificate (Proxmox Web UI)
+# - Select node (pve01) > System > Certificates. Under ACME, click Add.
+# - Set Challenge Type to DNS, select your plugin, enter the FQDN (pve01.domain.com), and click Create.
+# - Click Order Certificates Now at the top of the ACME section.
+# - Check: Task finishes with TASK OK (30-60s), pveproxy restarts automatically, and pveproxy-ssl.pem 
+#   Subject displays CN=pve01.domain.com issued by Let's Encrypt.
+
+# access via domain:8006

@@ -1,0 +1,12 @@
+# if not in use, disable services exposed to the network:
+# check with ss -tulpn (from proxmox node shell) and nmap -p- (from another pc)
+
+# disable rpcbind
+systemctl disable --now rpcbind.service rpcbind.socket
+systemctl mask rpcbind.service rpcbind.socket
+
+# disable spiceproxy
+systemctl disable --now spiceproxy.service
+systemctl mask spiceproxy.service
+
+# for now, only port 8006 and 22 should be visible outside the host.

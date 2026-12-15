@@ -1,0 +1,3 @@
+# YourPveName -> updates -> repositories -> disable the two 
+# enterprise repositories (two reps) that are currently enabled (from Proxmox, not Debian).
+# and add the No-subscription repository.
