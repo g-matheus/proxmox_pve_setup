@@ -4,8 +4,10 @@ apt update && apt install -y fail2ban
 # PASTE YOUR TELEGRAM BOT TOKEN AND CHAT ID BELOW, before running.
 # create a telegram.env file with your bot token and chat ID
 cat <<'EOF' > /etc/fail2ban/telegram.env
-TG_BOT_TOKEN="PASTE_TOKEN_HERE"
-TG_CHAT_ID="PASTE_CHAT_ID_HERE"
+TG_SEC_BOT_TOKEN="PASTE_TOKEN_HERE"
+TG_SEC_CHAT_ID="PASTE_CHAT_ID_HERE"
+TG_LOGIN_BOT_TOKEN="PASTE_LOGIN_TOKEN_HERE"
+TG_LOGIN_CHAT_ID="PASTE_LOGIN_CHAT_ID_HERE"
 EOF
 chmod 600 /etc/fail2ban/telegram.env
 
@@ -142,8 +144,8 @@ Source MAC: ${SRC_MAC}${EXTRA}"
 
 CURL_RC=0
 RESP="$(curl -sS -4 --max-time 10 -w '\n%{http_code}' \
-  -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
-  --data-urlencode "chat_id=${TG_CHAT_ID}" \
+  -X POST "https://api.telegram.org/bot${TG_SEC_BOT_TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${TG_SEC_CHAT_ID}" \
   --data-urlencode "text=${MSG}" 2>&1)" || CURL_RC=$?
 
 HTTP_CODE=""
@@ -289,8 +291,8 @@ send_telegram() {
   local msg="$1"
   local resp http_code body
   resp="$(curl -sS -4 --max-time 10 -w '\n%{http_code}' \
-    -X POST "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage" \
-    --data-urlencode "chat_id=${TG_CHAT_ID}" \
+    -X POST "https://api.telegram.org/bot${TG_LOGIN_BOT_TOKEN}/sendMessage" \
+    --data-urlencode "chat_id=${TG_LOGIN_CHAT_ID}" \
     --data-urlencode "text=${msg}" 2>&1)" || {
       echo "Telegram curl error: ${resp}" >&2
       return 1
