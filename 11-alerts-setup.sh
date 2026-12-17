@@ -34,6 +34,7 @@ elif (( LIMIT > 100 )); then
 fi
 
 SRC_MAC=""
+OUT_SRC=""
 TARGETS=""
 AUTH_DETAILS=""
 
@@ -64,6 +65,41 @@ if [[ ("$JAIL" == "pve-firewall-scan" || "$JAIL" == "pve-firewall-slowscan") && 
         target = (dpt != "") ? proto "/" dpt : proto;
         if (dst != "" && target != "") print dst " " target;
         else if (target != "") print target;
+      }
+    ' | sort | uniq -c | sort -nr | awk '
+      NR <= 15 {
+        cnt = $1; $1 = ""; sub(/^ +/, "");
+        print $0 " (" cnt "x)";
+      }
+    ')"
+  fi
+elif [[ "$JAIL" == "pve-firewall-out" && -r /var/log/pve-firewall.log ]]; then
+  LINES="$(tail -n 2000 /var/log/pve-firewall.log | grep -E "PVEFW-HOST-OUT.*DROP:" | grep -F "DST=${IP} " | tail -n "${LIMIT}" || true)"
+
+  if [[ -n "$LINES" ]]; then
+    OUT_SRC="$(printf '%s\n' "$LINES" | awk '
+      {
+        src=""; outif="";
+        for (i=1; i<=NF; i++) {
+          if ($i ~ /^SRC=/) src = substr($i, 5);
+          else if ($i ~ /^OUT=/) outif = substr($i, 5);
+        }
+      }
+      END {
+        if (src != "" && outif != "") print src " (" outif ")";
+        else if (src != "") print src;
+      }
+    ')"
+
+    TARGETS="$(printf '%s\n' "$LINES" | awk '
+      {
+        proto=""; dpt="";
+        for (i=1; i<=NF; i++) {
+          if ($i ~ /^PROTO=/) proto = substr($i, 7);
+          else if ($i ~ /^DPT=/) dpt = substr($i, 5);
+        }
+        target = (dpt != "") ? proto "/" dpt : proto;
+        if (target != "") print target;
       }
     ' | sort | uniq -c | sort -nr | awk '
       NR <= 15 {
@@ -113,7 +149,7 @@ elif [[ "$JAIL" == "proxmox" ]]; then
   fi
 fi
 
-if [[ -z "$SRC_MAC" ]]; then
+if [[ "$JAIL" != "pve-firewall-out" && -z "$SRC_MAC" ]]; then
   if ip -o addr show 2>/dev/null | grep -Fq " ${IP}/"; then
     SRC_MAC="N/A (local/tunnel interface)"
   else
@@ -129,7 +165,11 @@ if [[ -n "$AUTH_DETAILS" ]]; then
   EXTRA+=$'\n\n'"${AUTH_DETAILS#$'\n'}"
 fi
 if [[ -n "$TARGETS" ]]; then
-  EXTRA+=$'\n\nAlert targets:\n'"${TARGETS}"
+  if [[ "$JAIL" == "pve-firewall-out" ]]; then
+    EXTRA+=$'\n\nBlocked egress:\n'"${TARGETS}"
+  else
+    EXTRA+=$'\n\nAlert targets:\n'"${TARGETS}"
+  fi
 elif [[ -n "$AUTH_DETAILS" ]]; then
   EXTRA+=$'\nEvents: '"${FAILURES}"
 else
@@ -137,10 +177,17 @@ else
 fi
 
 ICON=$'\xf0\x9f\x9a\xa8'
-MSG="${ICON} [${HOST}] ${NOW} ${JAIL}
+if [[ "$JAIL" == "pve-firewall-out" ]]; then
+  MSG="${ICON} [${HOST}] ${NOW} ${JAIL}
+
+Destination IP: ${IP}
+Source (Host): ${OUT_SRC:-unknown}${EXTRA}"
+else
+  MSG="${ICON} [${HOST}] ${NOW} ${JAIL}
 
 Source IP: ${IP}
 Source MAC: ${SRC_MAC}${EXTRA}"
+fi
 
 CURL_RC=0
 RESP="$(curl -sS -4 --max-time 10 -w '\n%{http_code}' \
@@ -197,6 +244,14 @@ failregex = ^0\s+\d+\s+PVEFW-(?:HOST-IN|tcpflags|smurfs)\s+.*DROP:.*\bSRC=<HOST>
 ignoreregex =
 EOF
 
+# create the fail2ban filter for blocked egress attempts on the PVE firewall
+cat <<'EOF' > /etc/fail2ban/filter.d/pve-firewall-out.conf
+[Definition]
+datepattern = %%d/%%b/%%Y:%%H:%%M:%%S %%z
+failregex = ^0\s+\d+\s+PVEFW-HOST-OUT\s+.*DROP:.*\bDST=<HOST>\b
+ignoreregex =
+EOF
+
 # create the fail2ban jail for proxmox 2FA failed attempts
 cat <<'EOF' > /etc/fail2ban/filter.d/proxmox.conf
 [Definition]
@@ -239,6 +294,18 @@ filter = pve-firewall-scan
 logpath = /var/log/pve-firewall.log
 findtime = 24h
 maxretry = 10
+action = telegram
+
+[pve-firewall-out]
+enabled = true
+backend = auto
+filter = pve-firewall-out
+logpath = /var/log/pve-firewall.log
+ignoreself = false
+ignoreip =
+findtime = 1m
+maxretry = 1
+bantime = 1m
 action = telegram
 
 [proxmox]
