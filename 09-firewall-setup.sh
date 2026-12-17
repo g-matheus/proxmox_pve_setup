@@ -21,7 +21,7 @@ cat <<'EOF' > /etc/pve/firewall/cluster.fw
 [OPTIONS]
 enable: 1
 policy_in: DROP
-policy_out: ACCEPT
+policy_out: DROP
 log_ratelimit: enable=1,rate=10/second,burst=30
 
 [ALIASES]
@@ -44,6 +44,13 @@ IN DROP -dest 255.255.255.255 -log nolog
 IN DROP -dest 224.0.0.0/4 -log nolog
 IN DROP -dest ff00::/8 -log nolog
 IN DROP -log warning
+OUT ACCEPT -p tcp -dport 80 -log nolog
+OUT ACCEPT -p tcp -dport 443 -log nolog
+OUT ACCEPT -p udp -dport 7844 -log nolog
+OUT ACCEPT -p tcp -dport 7844 -log nolog
+OUT ACCEPT -p tcp -dport 853 -log nolog
+OUT ACCEPT -p udp -dport 123 -log nolog
+OUT DROP -log warning
 EOF
 
 pve-firewall restart

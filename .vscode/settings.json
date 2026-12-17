@@ -11,6 +11,7 @@
         "datepattern",
         "dbpurgeage",
         "DNSSEC",
+        "dport",
         "extjs",
         "failregex",
         "findtime",
