@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # PREREQUISITE: Configure a local tunnel agent (e.g., cloudflared) on this host
-# routing traffic to dummy0's CIDR (10.99.99.1/32).
+# routing traffic to dummy0's CIDR (10.99.99.1/32), and DoT (DNS over TLS).
 #
 # Why this works: Traffic forwarded by the local tunnel agent to dummy0's IP is
 # routed internally by the Linux kernel via the loopback interface (lo). This
