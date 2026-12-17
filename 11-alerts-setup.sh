@@ -1,3 +1,14 @@
+# IMPORTANT: After setting up the following, every time you upgrade or install packages/programs,
+# make sure to pause auditd-telegram.service, otherwise you may receive a flood of alerts for legitimate changes to system files.
+#
+# systemctl stop auditd-telegram.service
+#
+# Resume Telegram alerts
+# systemctl start auditd-telegram.service
+#
+# Check current state (active = running, inactive = paused)
+# systemctl is-active auditd-telegram.service
+
 # install fail2ban
 apt update && apt install -y fail2ban
 
@@ -445,12 +456,18 @@ BOT_TOKEN = os.environ.get("TG_SEC_BOT_TOKEN", "").strip().strip('"').strip("'")
 CHAT_ID = os.environ.get("TG_SEC_CHAT_ID", "").strip().strip('"').strip("'")
 
 WATCH_KEYS = {
-    "crit_identity": "Write to /etc/passwd or /etc/shadow",
+    "crit_identity": "Write to /etc/passwd, /etc/shadow, /etc/group, or /etc/gshadow",
     "crit_sudoers": "Write to /etc/sudoers",
+    "crit_pam": "Write to /etc/pam.d authentication rules",
     "crit_root_ssh": "Write to /root/.ssh",
+    "crit_sshd": "Write to SSH daemon configuration",
     "crit_cron": "Write to cron schedules",
     "crit_systemd": "Write to /etc/systemd/system",
-    "crit_local_sbin": "Write to /usr/local/sbin",
+    "crit_ldso": "Write to /etc/ld.so.conf.d",
+    "crit_network": "Write to network or hosts configuration",
+    "crit_security": "Write to /etc/fail2ban",
+    "crit_sys_bins": "Write to system binaries (/usr/bin or /usr/sbin)",
+    "crit_local_bins": "Write to local binaries (/usr/local/bin or /usr/local/sbin)",
     "svc_execve": "Service account binary execution (execve)",
 }
 
@@ -610,11 +627,16 @@ cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
 # 1. Identity and privilege escalation files (write and attribute changes)
 -a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa -F key=crit_identity
 -a always,exit -F arch=b64 -F path=/etc/shadow -F perm=wa -F key=crit_identity
+-a always,exit -F arch=b64 -F path=/etc/group -F perm=wa -F key=crit_identity
+-a always,exit -F arch=b64 -F path=/etc/gshadow -F perm=wa -F key=crit_identity
 -a always,exit -F arch=b64 -F path=/etc/sudoers -F perm=wa -F key=crit_sudoers
 -a always,exit -F arch=b64 -F dir=/etc/sudoers.d -F perm=wa -F key=crit_sudoers
+-a always,exit -F arch=b64 -F dir=/etc/pam.d -F perm=wa -F key=crit_pam
 
-# 2. Root SSH keys, Cron schedules, and Systemd units
+# 2. SSH, Cron, Systemd, and dynamic linker configuration
 -a always,exit -F arch=b64 -F dir=/root/.ssh -F perm=wa -F key=crit_root_ssh
+-a always,exit -F arch=b64 -F path=/etc/ssh/sshd_config -F perm=wa -F key=crit_sshd
+-a always,exit -F arch=b64 -F dir=/etc/ssh/sshd_config.d -F perm=wa -F key=crit_sshd
 -a always,exit -F arch=b64 -F path=/etc/crontab -F perm=wa -F key=crit_cron
 -a always,exit -F arch=b64 -F dir=/etc/cron.d -F perm=wa -F key=crit_cron
 -a always,exit -F arch=b64 -F dir=/etc/cron.daily -F perm=wa -F key=crit_cron
@@ -623,14 +645,22 @@ cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
 -a always,exit -F arch=b64 -F dir=/etc/cron.monthly -F perm=wa -F key=crit_cron
 -a always,exit -F arch=b64 -F dir=/var/spool/cron/crontabs -F perm=wa -F key=crit_cron
 -a always,exit -F arch=b64 -F dir=/etc/systemd/system -F perm=wa -F key=crit_systemd
+-a always,exit -F arch=b64 -F dir=/etc/ld.so.conf.d -F perm=wa -F key=crit_ldso
 
-# 3. Local administrative binaries
--a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=wa -F key=crit_local_sbin
+# 3. Network and local security tooling
+-a always,exit -F arch=b64 -F path=/etc/network/interfaces -F perm=wa -F key=crit_network
+-a always,exit -F arch=b64 -F path=/etc/hosts -F perm=wa -F key=crit_network
+-a always,exit -F arch=b64 -F dir=/etc/fail2ban -F perm=wa -F key=crit_security
 
-# 4. Binary execution (execve/execveat) by service accounts (www-data = UID 33)
-# Duplicate these two lines with other UIDs as needed (e.g., postgres, nginx, nobody=65534)
+# 4. System and local binaries (/bin and /sbin are symlinks to /usr/bin and /usr/sbin)
+-a always,exit -F arch=b64 -F dir=/usr/bin -F perm=wa -F key=crit_sys_bins
+-a always,exit -F arch=b64 -F dir=/usr/sbin -F perm=wa -F key=crit_sys_bins
+-a always,exit -F arch=b64 -F dir=/usr/local/bin -F perm=wa -F key=crit_local_bins
+-a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=wa -F key=crit_local_bins
+
+# 5. Binary execution (execve/execveat) by service accounts (www-data = UID 33)
 -a always,exit -F arch=b64 -S execve,execveat -F euid=33 -F key=svc_execve
 -a always,exit -F arch=b32 -S execve,execveat -F euid=33 -F key=svc_execve
 EOF
 
-augenrules --load && auditctl -l
+augenrules --load
