@@ -418,3 +418,219 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now login-ok-alert.service
+
+# install auditd for surgical alerts
+apt update && apt install -y auditd
+
+# create the auditd alert script
+cat <<'EOF' > /usr/local/sbin/auditd-telegram-alert.py
+#!/usr/bin/env python3
+"""Stream surgical auditd events to Telegram using Fail2Ban's telegram.env."""
+
+import json
+import os
+import re
+import socket
+import subprocess
+import time
+import urllib.request
+from collections import deque
+from datetime import datetime
+
+AUDIT_LOG = "/var/log/audit/audit.log"
+COOLDOWN_SECONDS = 15
+HOSTNAME = socket.gethostname()
+
+BOT_TOKEN = os.environ.get("TG_SEC_BOT_TOKEN", "").strip().strip('"').strip("'")
+CHAT_ID = os.environ.get("TG_SEC_CHAT_ID", "").strip().strip('"').strip("'")
+
+WATCH_KEYS = {
+    "crit_identity": "Write to /etc/passwd or /etc/shadow",
+    "crit_sudoers": "Write to /etc/sudoers",
+    "crit_root_ssh": "Write to /root/.ssh",
+    "crit_cron": "Write to cron schedules",
+    "crit_systemd": "Write to /etc/systemd/system",
+    "crit_local_sbin": "Write to /usr/local/sbin",
+    "svc_execve": "Service account binary execution (execve)",
+}
+
+LINE_RE = re.compile(r'type=SYSCALL msg=audit\(\d+\.\d+:(\d+)\):.*?\bkey="?([^"\s]+)"?')
+
+
+def send_telegram(text: str) -> None:
+    if not BOT_TOKEN or not CHAT_ID:
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    payload = json.dumps({
+        "chat_id": CHAT_ID,
+        "text": text,
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+    except Exception as exc:
+        print(f"[auditd-telegram] Failed to send alert: {exc}", flush=True)
+
+
+def parse_event(event_id: str) -> dict:
+    info = {
+        "auid": "?", "uid": "?", "euid": "?",
+        "comm": "?", "exe": "?", "path": "", "cmd": "",
+    }
+    try:
+        res = subprocess.run(
+            ["ausearch", "-i", "--start", "recent", "-a", event_id],
+            capture_output=True, text=True, timeout=5,
+        )
+        raw = res.stdout
+    except Exception:
+        return info
+
+    paths, fallback_paths = [], []
+    for line in raw.splitlines():
+        if line.startswith("type=SYSCALL"):
+            for field in ("auid", "uid", "euid", "comm", "exe"):
+                m = re.search(rf'\b{field}=(?:"([^"]+)"|(\S+))', line)
+                if m:
+                    info[field] = m.group(1) or m.group(2)
+        elif line.startswith("type=PROCTITLE"):
+            m = re.search(r'\bproctitle=(.+)$', line)
+            if m:
+                info["cmd"] = m.group(1).strip()
+        elif line.startswith("type=PATH"):
+            m = re.search(r'\bname=(?:"([^"]+)"|(\S+))', line)
+            nt = re.search(r'\bnametype=(\S+)', line)
+            if m:
+                p = m.group(1) or m.group(2)
+                nametype = nt.group(1) if nt else ""
+                if nametype != "PARENT":
+                    paths.append(p)
+                else:
+                    fallback_paths.append(p)
+
+    chosen = paths or fallback_paths
+    if chosen:
+        info["path"] = ", ".join(dict.fromkeys(chosen))
+    return info
+
+
+def format_message(key: str, ev: dict) -> str:
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    header = f"🚨 [{HOSTNAME}] {timestamp} auditd-{key}"
+
+    details = [
+        f"Rule: {WATCH_KEYS[key]}",
+        f"User: auid={ev['auid']} uid={ev['uid']} euid={ev['euid']}",
+        f"Binary: {ev['exe']} ({ev['comm']})",
+    ]
+    if ev["path"]:
+        details.append(f"Target: {ev['path']}")
+
+    cmd = ev["cmd"][:300] if ev["cmd"] else "N/A"
+    return f"{header}\n\n" + "\n".join(details) + f"\n\nCommand:\n{cmd}"
+
+
+def main() -> None:
+    if not BOT_TOKEN or not CHAT_ID:
+        raise SystemExit("TG_SEC_BOT_TOKEN or TG_SEC_CHAT_ID is not set.")
+
+    seen_ids = deque(maxlen=500)
+    last_sent = {}
+
+    proc = subprocess.Popen(
+        ["tail", "-F", "-n", "0", AUDIT_LOG],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+
+    for line in proc.stdout:
+        m = LINE_RE.search(line)
+        if not m:
+            continue
+
+        event_id, key = m.group(1), m.group(2)
+        if key not in WATCH_KEYS or event_id in seen_ids:
+            continue
+        seen_ids.append(event_id)
+
+        # Wait briefly for auditd to flush PATH/PROCTITLE records for this event
+        time.sleep(0.3)
+        ev = parse_event(event_id)
+
+        dedup_key = (key, ev["exe"], ev["path"], ev["euid"])
+        now = time.time()
+        if now - last_sent.get(dedup_key, 0) < COOLDOWN_SECONDS:
+            continue
+        last_sent[dedup_key] = now
+
+        send_telegram(format_message(key, ev))
+
+
+if __name__ == "__main__":
+    main()
+EOF
+chmod 700 /usr/local/sbin/auditd-telegram-alert.py
+
+# create the systemd service
+cat <<'EOF' > /etc/systemd/system/auditd-telegram.service
+[Unit]
+Description=Auditd Surgical Security Alerts to Telegram
+After=auditd.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/fail2ban/telegram.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/auditd-telegram-alert.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now auditd-telegram.service
+systemctl restart auditd-telegram.service
+
+# create the auditd rules for surgical alerts
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+
+cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
+# Continue loading remaining rules if an optional watched path does not exist
+-c
+-b 8192
+
+# 1. Identity and privilege escalation files (write and attribute changes)
+-a always,exit -F arch=b64 -F path=/etc/passwd -F perm=wa -F key=crit_identity
+-a always,exit -F arch=b64 -F path=/etc/shadow -F perm=wa -F key=crit_identity
+-a always,exit -F arch=b64 -F path=/etc/sudoers -F perm=wa -F key=crit_sudoers
+-a always,exit -F arch=b64 -F dir=/etc/sudoers.d -F perm=wa -F key=crit_sudoers
+
+# 2. Root SSH keys, Cron schedules, and Systemd units
+-a always,exit -F arch=b64 -F dir=/root/.ssh -F perm=wa -F key=crit_root_ssh
+-a always,exit -F arch=b64 -F path=/etc/crontab -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/cron.d -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/cron.daily -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/cron.hourly -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/cron.weekly -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/cron.monthly -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/var/spool/cron/crontabs -F perm=wa -F key=crit_cron
+-a always,exit -F arch=b64 -F dir=/etc/systemd/system -F perm=wa -F key=crit_systemd
+
+# 3. Local administrative binaries
+-a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=wa -F key=crit_local_sbin
+
+# 4. Binary execution (execve/execveat) by service accounts (www-data = UID 33)
+# Duplicate these two lines with other UIDs as needed (e.g., postgres, nginx, nobody=65534)
+-a always,exit -F arch=b64 -S execve,execveat -F euid=33 -F key=svc_execve
+-a always,exit -F arch=b32 -S execve,execveat -F euid=33 -F key=svc_execve
+EOF
+
+augenrules --load && auditctl -l
