@@ -1,4 +1,5 @@
-# to organize better the services that should not be exposed to the network.
+# create this to organize better the services that should not be exposed to the network, 
+# but needs to be accessible as a tunnel route - which needs an ip address.
 # the following steps/scripts depends on this interface and ip.
 
 # open interfaces file
