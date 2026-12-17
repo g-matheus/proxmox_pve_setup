@@ -1,7 +1,7 @@
 # Step-by-Step: Proxmox DNS + ACME DNS-01 Certificate
 # the following steps will allow u to remove insecure connection warnings, and 
 # mitigates man in the middle attacks. U will need to point a domain to the 
-# dummy0`s local ip address - not exposing to the web.
+# dummy0`s local ip address - not exposing a public ipv4 to the web.
 
 # Tip: configure the same domain as defined in Hostname (FQDN) - at the proxmox 
 # installation moment. Ex: pve01.domain.com
@@ -11,7 +11,7 @@
 
 # 1. Create an A Record pointing to the local IP (DNS Provider Panel)
 # - In your domain's DNS zone, create an A record for the host (e.g., pve01 -> 
-#   pve01.domain.com) pointing to Proxmox's local IP.
+#   pve01.domain.com) pointing to Proxmox's local IP (10.99.99.1).
 # - Cloudflare: Disable proxy to keep it in DNS-only mode (grey cloud).
 # - Check: A record is saved with the correct local IP and proxy disabled.
 
