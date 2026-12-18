@@ -646,6 +646,14 @@ def is_benign_svc_execve(ev: dict, argv: Optional[list]) -> bool:
         return True
 
     if (
+        exe in {"/usr/bin/ip", "/usr/sbin/ip"}
+        and len(argv) == 5
+        and argv[0] in {"ip", "/sbin/ip", "/bin/ip", "/usr/sbin/ip", "/usr/bin/ip"}
+        and argv[1:] == ["-details", "-json", "link", "show"]
+    ):
+        return True
+
+    if (
         exe == "/usr/bin/perl"
         and len(argv) == 4
         and argv[0] in {"/usr/bin/perl", "perl"}
