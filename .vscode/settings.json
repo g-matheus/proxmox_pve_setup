@@ -62,6 +62,7 @@
         "outif",
         "Popen",
         "postgres",
+        "postinst",
         "PROCS",
         "PROCTITLE",
         "proxmox",

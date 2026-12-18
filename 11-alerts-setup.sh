@@ -365,6 +365,10 @@ HOST="$(hostname)"
 RE_PVE="successful auth for user '([^']+)'"
 RE_SSH='Accepted ([^[:space:]]+) for ([^[:space:]]+) from ([^[:space:]]+) port ([0-9]+)'
 
+# Sliding window (7200s = 2h)
+PVE_SESSION_WINDOW=7200
+declare -A PVE_LAST_AUTH=()
+
 send_telegram() {
   local msg="$1"
   local resp http_code body
@@ -386,6 +390,14 @@ send_telegram() {
 journalctl -f -n 0 -o cat -u pvedaemon.service -u 'ssh*.service' | while IFS= read -r LINE; do
   if [[ "$LINE" =~ $RE_PVE ]]; then
     FULL_USER="${BASH_REMATCH[1]}"
+    NOW_EPOCH="$(date '+%s')"
+    LAST_EPOCH="${PVE_LAST_AUTH["$FULL_USER"]:-0}"
+    PVE_LAST_AUTH["$FULL_USER"]="$NOW_EPOCH"
+
+    if (( NOW_EPOCH - LAST_EPOCH < PVE_SESSION_WINDOW )); then
+      continue
+    fi
+
     PVE_USER="${FULL_USER%@*}"
     ICON="🔵"
     if [[ "$PVE_USER" == "root" ]]; then
