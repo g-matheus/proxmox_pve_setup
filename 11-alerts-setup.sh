@@ -287,7 +287,7 @@ findtime = 24h
 maxretry = 3
 bantime = 5s
 bantime.increment = false
-action = telegram
+action = telegram[norestored=1]
 
 [pve-firewall-scan]
 enabled = true
@@ -296,7 +296,7 @@ filter = pve-firewall-scan
 logpath = /var/log/pve-firewall.log
 findtime = 2m
 maxretry = 10
-action = telegram
+action = telegram[norestored=1]
 
 [pve-firewall-slowscan]
 enabled = true
@@ -305,7 +305,7 @@ filter = pve-firewall-scan
 logpath = /var/log/pve-firewall.log
 findtime = 24h
 maxretry = 10
-action = telegram
+action = telegram[norestored=1]
 
 [pve-firewall-out]
 enabled = true
@@ -317,7 +317,7 @@ ignoreip =
 findtime = 1m
 maxretry = 1
 bantime = 1m
-action = telegram
+action = telegram[norestored=1]
 
 [proxmox]
 enabled = true
@@ -327,7 +327,7 @@ ignoreself = false
 ignoreip =
 findtime = 24h
 maxretry = 1
-action = telegram
+action = telegram[norestored=1]
 
 [sshd]
 enabled = true
@@ -338,7 +338,7 @@ ignoreself = false
 ignoreip =
 findtime = 24h
 maxretry = 3
-action = telegram
+action = telegram[norestored=1]
 
 [recidive]
 enabled = true
@@ -349,7 +349,7 @@ ignoreself = false
 ignoreip =
 findtime = 7d
 maxretry = 3
-action = telegram
+action = telegram[norestored=1]
 EOF
 
 systemctl restart fail2ban
@@ -433,7 +433,13 @@ systemctl enable --now login-ok-alert.service
 # install auditd for surgical alerts
 apt update && apt install -y auditd
 
-# create the auditd alert script
+# 1. Create APT hook to mute expected package-upgrade writes without disabling audit logs
+cat <<'EOF' > /etc/apt/apt.conf.d/99-auditd-mute
+DPkg::Pre-Invoke  { "date +'START %s' > /run/auditd-apt.state && chmod 600 /run/auditd-apt.state"; };
+DPkg::Post-Invoke { "date +'END %s' >> /run/auditd-apt.state"; };
+EOF
+
+# 2. Create the auditd alert script
 cat <<'EOF' > /usr/local/sbin/auditd-telegram-alert.py
 #!/usr/bin/env python3
 """Stream surgical auditd events to Telegram using Fail2Ban's telegram.env."""
@@ -447,8 +453,11 @@ import time
 import urllib.request
 from collections import deque
 from datetime import datetime
+from typing import Optional
 
 AUDIT_LOG = "/var/log/audit/audit.log"
+APT_STATE_FILE = "/run/auditd-apt.state"
+APT_GRACE_SECONDS = 10
 COOLDOWN_SECONDS = 15
 HOSTNAME = socket.gethostname()
 
@@ -464,14 +473,195 @@ WATCH_KEYS = {
     "crit_cron": "Write to cron schedules",
     "crit_systemd": "Write to /etc/systemd/system",
     "crit_ldso": "Write to /etc/ld.so.conf.d",
+    "crit_ld_preload": "Write to /etc/ld.so.preload (potential rootkit)",
     "crit_network": "Write to network or hosts configuration",
     "crit_security": "Write to /etc/fail2ban",
     "crit_sys_bins": "Write to system binaries (/usr/bin or /usr/sbin)",
     "crit_local_bins": "Write to local binaries (/usr/local/bin or /usr/local/sbin)",
+    "crit_pve_config": "Write to /etc/default/pveproxy or spiceproxy",
     "svc_execve": "Service account binary execution (execve)",
 }
 
-LINE_RE = re.compile(r'type=SYSCALL msg=audit\(\d+\.\d+:(\d+)\):.*?\bkey="?([^"\s]+)"?')
+# Only keys legitimately modified by Debian/Proxmox package upgrades
+APT_MUTED_KEYS = {
+    "crit_sys_bins",
+    "crit_systemd",
+    "crit_cron",
+    "crit_ldso",
+    "crit_pam",
+    "crit_identity",
+}
+
+APT_PROCS = {"apt", "apt-get", "aptitude", "dpkg", "unattended-upgr"}
+
+LINE_RE = re.compile(
+    r'type=SYSCALL msg=audit\((\d+\.\d+):(\d+)\):.*?\bkey="?([^"\s]+)"?'
+)
+
+# Exact, untruncated argv validation for PVE::APIServer::Utils::read_proxy_config
+PVEPROXY_DASH_RE = re.compile(
+    r'^bash -c "\. /etc/default/(?:pveproxy|spiceproxy);\s*'
+    r'(?:echo \\"([A-Z][A-Z0-9_]*):\\\$\1\\";\s*)+"$'
+)
+PVEPROXY_BASH_RE = re.compile(
+    r'^\. /etc/default/(?:pveproxy|spiceproxy);\s*'
+    r'(?:echo "([A-Z][A-Z0-9_]*):\$\1";\s*)+$'
+)
+
+
+def is_apt_process_running() -> bool:
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/comm", "r", encoding="utf-8") as f:
+                    if f.read().strip() in APT_PROCS:
+                        return True
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return False
+
+
+def is_apt_window_active(ev_ts: float) -> bool:
+    try:
+        with open(APT_STATE_FILE, "r", encoding="utf-8") as f:
+            lines = [ln.strip().split() for ln in f if ln.strip()]
+    except OSError:
+        return False
+
+    start_ts = None
+    end_ts = None
+    for parts in lines:
+        if len(parts) != 2:
+            continue
+        tag, raw_ts = parts
+        try:
+            ts = float(raw_ts)
+        except ValueError:
+            continue
+        if tag == "START":
+            start_ts = ts
+            end_ts = None
+        elif tag == "END":
+            end_ts = ts
+
+    if start_ts is None or ev_ts < start_ts - 2:
+        return False
+    if end_ts is not None:
+        return ev_ts <= end_ts + APT_GRACE_SECONDS
+    return is_apt_process_running()
+
+
+def is_in_apt_window(key: str, ev_ts: float) -> bool:
+    return key in APT_MUTED_KEYS and is_apt_window_active(ev_ts)
+
+
+def is_benign_crit_local_bins(ev: dict, ev_ts: float) -> bool:
+    """Allow only cloudflared's postinst compatibility symlink during active APT upgrades."""
+    if not is_apt_window_active(ev_ts):
+        return False
+    return (
+        ev.get("exe") == "/usr/bin/ln"
+        and ev.get("cmd", "").strip() == "ln -sf /usr/bin/cloudflared /usr/local/bin/cloudflared"
+    )
+
+
+def decode_audit_arg(val: str) -> str:
+    if len(val) >= 2 and val.startswith('"') and val.endswith('"'):
+        return val[1:-1]
+    try:
+        return bytes.fromhex(val).decode("utf-8", errors="replace")
+    except ValueError:
+        return val
+
+
+def parse_execve_argv(event_id: str) -> Optional[list]:
+    """Return full, untruncated argv from raw type=EXECVE records (fail-closed)."""
+    try:
+        res = subprocess.run(
+            ["ausearch", "--raw", "--start", "recent", "-a", event_id],
+            capture_output=True, text=True, timeout=5,
+        )
+    except Exception:
+        return None
+
+    argc = None
+    args = {}
+    chunks = {}
+
+    for line in res.stdout.splitlines():
+        if not line.startswith("type=EXECVE "):
+            continue
+        if argc is None:
+            m_argc = re.search(r'\bargc=(\d+)\b', line)
+            if m_argc:
+                argc = int(m_argc.group(1))
+        for m in re.finditer(r'\ba(\d+)\[(\d+)\]=("[^"]*"|[0-9A-Fa-f]+)', line):
+            idx, part = int(m.group(1)), int(m.group(2))
+            chunks.setdefault(idx, {})[part] = decode_audit_arg(m.group(3))
+        for m in re.finditer(r'\ba(\d+)=("[^"]*"|[0-9A-Fa-f]+)', line):
+            args[int(m.group(1))] = decode_audit_arg(m.group(2))
+
+    for idx, parts in chunks.items():
+        args[idx] = "".join(parts[k] for k in sorted(parts))
+
+    if argc is None or len(args) != argc:
+        return None
+    try:
+        return [args[i] for i in range(argc)]
+    except KeyError:
+        return None
+
+
+def is_benign_svc_execve(ev: dict, argv: Optional[list]) -> bool:
+    if not argv:
+        return False
+    # Never suppress if www-data escalated to another euid (e.g. SUID binary)
+    if ev.get("uid") != "www-data" or ev.get("euid") != "www-data":
+        return False
+
+    exe = ev.get("exe", "")
+
+    if (
+        exe == "/usr/bin/dpkg"
+        and len(argv) == 2
+        and argv[0] in {"dpkg", "/usr/bin/dpkg", "/bin/dpkg"}
+        and argv[1] == "--print-architecture"
+    ):
+        return True
+
+    if (
+        exe == "/usr/bin/perl"
+        and len(argv) == 4
+        and argv[0] in {"/usr/bin/perl", "perl"}
+        and argv[1] == "-T"
+        and argv[2] in {"/usr/bin/pveproxy", "/usr/bin/spiceproxy"}
+        and argv[3] in {"start", "restart"}
+    ):
+        return True
+
+    if (
+        exe == "/usr/bin/dash"
+        and len(argv) == 3
+        and argv[0] in {"sh", "/bin/sh", "/usr/bin/sh", "dash", "/bin/dash", "/usr/bin/dash"}
+        and argv[1] == "-c"
+        and PVEPROXY_DASH_RE.fullmatch(argv[2])
+    ):
+        return True
+
+    if (
+        exe == "/usr/bin/bash"
+        and len(argv) == 3
+        and argv[0] in {"bash", "/bin/bash", "/usr/bin/bash"}
+        and argv[1] == "-c"
+        and PVEPROXY_BASH_RE.fullmatch(argv[2])
+    ):
+        return True
+
+    return False
 
 
 def send_telegram(text: str) -> None:
@@ -547,7 +737,7 @@ def format_message(key: str, ev: dict) -> str:
     if ev["path"]:
         details.append(f"Target: {ev['path']}")
 
-    cmd = ev["cmd"][:300] if ev["cmd"] else "N/A"
+    cmd = ev["cmd"][:500] if ev["cmd"] else "N/A"
     return f"{header}\n\n" + "\n".join(details) + f"\n\nCommand:\n{cmd}"
 
 
@@ -571,14 +761,28 @@ def main() -> None:
         if not m:
             continue
 
-        event_id, key = m.group(1), m.group(2)
+        ev_ts, event_id, key = float(m.group(1)), m.group(2), m.group(3)
         if key not in WATCH_KEYS or event_id in seen_ids:
             continue
         seen_ids.append(event_id)
 
-        # Wait briefly for auditd to flush PATH/PROCTITLE records for this event
+        # Skip package-upgrade noise before sleeping/calling ausearch
+        if is_in_apt_window(key, ev_ts):
+            continue
+
+        # Wait briefly for auditd to flush PATH/PROCTITLE/EXECVE records
         time.sleep(0.3)
         ev = parse_event(event_id)
+
+        if key == "crit_local_bins" and is_benign_crit_local_bins(ev, ev_ts):
+            continue
+
+        if key == "svc_execve":
+            argv = parse_execve_argv(event_id)
+            if is_benign_svc_execve(ev, argv):
+                continue
+            if argv:
+                ev["cmd"] = " ".join(argv)
 
         dedup_key = (key, ev["exe"], ev["path"], ev["euid"])
         now = time.time()
@@ -594,12 +798,12 @@ if __name__ == "__main__":
 EOF
 chmod 700 /usr/local/sbin/auditd-telegram-alert.py
 
-# create the systemd service
+# 3. Create the systemd service (linked to auditd.service)
 cat <<'EOF' > /etc/systemd/system/auditd-telegram.service
 [Unit]
 Description=Auditd Surgical Security Alerts to Telegram
 After=auditd.service network-online.target
-Wants=network-online.target
+Wants=auditd.service network-online.target
 
 [Service]
 Type=simple
@@ -612,11 +816,7 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 
-systemctl daemon-reload
-systemctl enable --now auditd-telegram.service
-systemctl restart auditd-telegram.service
-
-# create the auditd rules for surgical alerts
+# 4. Create boot-safe auditd rules (no FUSE /etc/pve paths that fail before pve-cluster mounts)
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 
 cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
@@ -646,6 +846,7 @@ cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
 -a always,exit -F arch=b64 -F dir=/var/spool/cron/crontabs -F perm=wa -F key=crit_cron
 -a always,exit -F arch=b64 -F dir=/etc/systemd/system -F perm=wa -F key=crit_systemd
 -a always,exit -F arch=b64 -F dir=/etc/ld.so.conf.d -F perm=wa -F key=crit_ldso
+-a always,exit -F arch=b64 -F path=/etc/ld.so.preload -F perm=wa -F key=crit_ld_preload
 
 # 3. Network and local security tooling
 -a always,exit -F arch=b64 -F path=/etc/network/interfaces -F perm=wa -F key=crit_network
@@ -658,9 +859,20 @@ cat <<'EOF' > /etc/audit/rules.d/99-surgical.rules
 -a always,exit -F arch=b64 -F dir=/usr/local/bin -F perm=wa -F key=crit_local_bins
 -a always,exit -F arch=b64 -F dir=/usr/local/sbin -F perm=wa -F key=crit_local_bins
 
-# 5. Binary execution (execve/execveat) by service accounts (www-data = UID 33)
+# 5. Binary execution (execve/execveat) by service accounts (www-data = UID 33, incl. SUID escalation)
 -a always,exit -F arch=b64 -S execve,execveat -F euid=33 -F key=svc_execve
 -a always,exit -F arch=b32 -S execve,execveat -F euid=33 -F key=svc_execve
+-a always,exit -F arch=b64 -S execve,execveat -F uid=33 -F key=svc_execve
+-a always,exit -F arch=b32 -S execve,execveat -F uid=33 -F key=svc_execve
+
+# 6. Proxmox proxy configuration (on rootfs, safe at early boot)
+-a always,exit -F arch=b64 -F path=/etc/default/pveproxy -F perm=wa -F key=crit_pve_config
+-a always,exit -F arch=b64 -F path=/etc/default/spiceproxy -F perm=wa -F key=crit_pve_config
 EOF
 
+# 5. Enable both services on boot, compile/load rules, and start cleanly
+systemctl daemon-reload
+systemctl enable auditd.service auditd-telegram.service
+systemctl is-active --quiet auditd.service || systemctl start auditd.service
 augenrules --load
+systemctl restart auditd-telegram.service
