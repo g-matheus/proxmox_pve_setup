@@ -50,6 +50,10 @@ OUT ACCEPT -p udp -dport 7844 -log nolog
 OUT ACCEPT -p tcp -dport 7844 -log nolog
 OUT ACCEPT -p tcp -dport 853 -log nolog
 OUT ACCEPT -p udp -dport 123 -log nolog
+OUT DROP -dest 224.0.0.0/4 -log nolog
+OUT DROP -dest ff00::/8 -log nolog
+OUT DROP -dest 192.168.31.255 -log nolog
+OUT DROP -dest 255.255.255.255 -log nolog
 OUT DROP -log warning
 EOF
 
